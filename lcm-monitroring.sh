@@ -6,7 +6,7 @@
 # ============================================================
 
 # Количество успешных цыклов после которых диагностика останавливается
-SUCCESSFUL_CYCLES=10
+SUCCESSFUL_CYCLES="${SUCCESSFUL_CYCLES:-10}"
 
 # Обязательные переменные
 if [ -z "${stand_name:-}" ]; then
@@ -169,13 +169,15 @@ while true; do
 
         if [ "$SERVICES_FAILED" = 0 ] &&
            [ "$REPO_HTTP" = "200" ] &&
-           [ "$GITLAB_OK_STREAK" -eq "$SUCCESSFUL_CYCLES" ]; then
+           [ "$GITLAB_OK_STREAK" -ge "$SUCCESSFUL_CYCLES" ]; then
 
-           echo
-           echo "===== ALL SERVICES AVAILABLE ====="
-           echo "===== GITLAB FUNCTIONAL RECOVERY DETECTED ====="
-           echo "TIME: $(date -u)"
+            echo
+            echo "===== ALL SERVICES AVAILABLE ====="
+            echo "SUCCESSFUL CYCLES: $GITLAB_OK_STREAK"
+            echo "TIME: $(date -u)"
+            echo "===== MONITORING COMPLETED ====="
 
+            exit 0
         fi
     fi
 
