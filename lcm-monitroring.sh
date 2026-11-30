@@ -5,8 +5,11 @@
 # CONFIGURATION
 # ============================================================
 
-# Количество успешных цыклов после которых диагностика останавливается
+# Количество последовательных успешных циклов
 SUCCESSFUL_CYCLES="${SUCCESSFUL_CYCLES:-10}"
+
+# Интервал между циклами
+CHECK_INTERVAL=5
 
 # Обязательные переменные
 if [ -z "${stand_name:-}" ]; then
@@ -21,22 +24,22 @@ if [ -z "${GITLAB_TOKEN:-}" ]; then
     exit 1
 fi
 
+# Проверка количества успешных циклов
+if ! [[ "$SUCCESSFUL_CYCLES" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: SUCCESSFUL_CYCLES must be a positive integer"
+    exit 1
+fi
+
 # Необязательные переменные
 domain="${domain:-vm.lab.itkey.com}"
-vault_address="${vault_address:-}"
+vault_address="${vault_address:-vault.${stand_name}.${domain}}"
 
 # Адреса сервисов
 gitlab_url="https://gitlab.${stand_name}.${domain}"
 netbox_url="https://netbox.${stand_name}.${domain}"
 nexus_url="https://nexus.${stand_name}.${domain}"
 grafana_url="https://grafana.${stand_name}.${domain}"
-
-# Vault: пользовательский адрес или стандартный FQDN стенда
-if [ -n "$vault_address" ]; then
-    vault_url="https://${vault_address}/v1/sys/health"
-else
-    vault_url="https://vault.${stand_name}.${domain}/v1/sys/health"
-fi
+vault_url="https://${vault_address}/v1/sys/health"
 
 # GitLab Repository API
 gitlab_repo_url="${gitlab_url}/api/v4/projects/8/repository/branches?per_page=10"
@@ -53,20 +56,19 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 echo "===== LCM MONITOR STARTED ====="
 echo "START: $(date -u)"
 echo "LOG: $LOG_FILE"
+echo "REQUIRED SUCCESSFUL CYCLES: $SUCCESSFUL_CYCLES"
 
 # ============================================================
 # MONITORING STATE
 # ============================================================
 
-GITLAB_OK_STREAK=0
-last_gitlab_check=0
+OK_STREAK=0
 
 # ============================================================
 # MAIN MONITORING
 # ============================================================
 
 while true; do
-
     echo
     echo "===== $(date -u) ====="
 
@@ -81,7 +83,8 @@ while true; do
         "gitlab-root|${gitlab_url}/|302" \
         "netbox|${netbox_url}/login/|200" \
         "nexus|${nexus_url}/service/rest/v1/status|200" \
-        "grafana|${grafana_url}/|302"; do
+        "grafana|${grafana_url}/|302" \
+        "vault|${vault_url}|200"; do
 
         NAME="${svc%%|*}"
         REST="${svc#*|}"
@@ -94,93 +97,59 @@ while true; do
         if [ "$HTTP" = "$EXPECT" ]; then
             printf '[%-14s] (%-3s) OK\n' "$NAME" "$HTTP"
         else
-            printf '[%-14s] NOT READY (got %s, expected %s)\n' \
+            printf '[%-14s] (%-3s) NOT READY (expected %s)\n' \
                 "$NAME" "$HTTP" "$EXPECT"
-            SERVICES_FAILED=1
+            SERVICES_FAILED=$((SERVICES_FAILED + 1))
         fi
     done
 
     # --------------------------------------------------------
-    # 2. VAULT CHECK
-    # --------------------------------------------------------
-
-    HTTP=$(curl -sk --max-time 5 \
-        -o /dev/null -w '%{http_code}' "$vault_url")
-
-    if [ "$HTTP" = "200" ]; then
-        printf '[%-14s] (%-3s) OK\n' "vault" "$HTTP"
-    else
-        printf '[%-14s] NOT READY (got %s, expected 200)\n' \
-            "vault" "$HTTP"
-        SERVICES_FAILED=1
-    fi
-
-    # При ошибке любого сервиса сбрасываем серию успешных проверок
-    if [ "$SERVICES_FAILED" = 1 ]; then
-        GITLAB_OK_STREAK=0
-    fi
-
-    # --------------------------------------------------------
-    # 3. GITLAB REPOSITORY
+    # 2. GITLAB REPOSITORY
     # REST API: чтение списка веток через PAT
-    # Интервал проверки: 5 секунд
     # --------------------------------------------------------
 
-    NOW=$(date +%s)
+    echo
+    echo "===== GITLAB REPOSITORY ====="
 
-    if (( NOW - last_gitlab_check >= 5 )); then
+    REPO_HTTP=$(curl -sk --max-time 10 \
+        -o /dev/null -w '%{http_code}' \
+        -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+        "$gitlab_repo_url")
 
-        last_gitlab_check=$NOW
-
-        echo
-        echo "===== GITLAB REPOSITORY ====="
-
-        REPO_RESPONSE=$(curl -sk --max-time 10 \
-            -w '\n%{http_code}' \
-            -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "$gitlab_repo_url")
-
-        REPO_HTTP="${REPO_RESPONSE##*$'\n'}"
-        REPO_BODY="${REPO_RESPONSE%$'\n'*}"
-
-        if [ "$REPO_HTTP" = "200" ]; then
-
-            printf '[%-14s] (%-3s) OK\n' \
-                "gitlab-repo" "$REPO_HTTP"
-
-            if [ "$SERVICES_FAILED" = 0 ]; then
-                GITLAB_OK_STREAK=$((GITLAB_OK_STREAK + 1))
-            fi
-
-        else
-
-            printf '[%-14s] NOT READY (got %s, expected 200)\n' \
-                "gitlab-repo" "$REPO_HTTP"
-
-            echo "$REPO_BODY"
-            GITLAB_OK_STREAK=0
-
-        fi
-
-        # ----------------------------------------------------
-        # 4. FUNCTIONAL RECOVERY
-        # $SUCCESSFUL_CYCLES последовательных успешных цикла
-        # ----------------------------------------------------
-
-        if [ "$SERVICES_FAILED" = 0 ] &&
-           [ "$REPO_HTTP" = "200" ] &&
-           [ "$GITLAB_OK_STREAK" -ge "$SUCCESSFUL_CYCLES" ]; then
-
-            echo
-            echo "===== ALL SERVICES AVAILABLE ====="
-            echo "SUCCESSFUL CYCLES: $GITLAB_OK_STREAK"
-            echo "TIME: $(date -u)"
-            echo "===== MONITORING COMPLETED ====="
-
-            exit 0
-        fi
+    if [ "$REPO_HTTP" = "200" ]; then
+        printf '[%-14s] (%-3s) OK\n' "gitlab-repo" "$REPO_HTTP"
+    else
+        printf '[%-14s] (%-3s) NOT READY (expected 200)\n' \
+            "gitlab-repo" "$REPO_HTTP"
+        SERVICES_FAILED=$((SERVICES_FAILED + 1))
     fi
 
-    sleep 2
+    # --------------------------------------------------------
+    # 3. SUCCESSFUL CYCLES
+    # --------------------------------------------------------
 
+    if [ "$SERVICES_FAILED" -eq 0 ]; then
+        OK_STREAK=$((OK_STREAK + 1))
+    else
+        OK_STREAK=0
+    fi
+
+    echo
+    echo "FAILED CHECKS: $SERVICES_FAILED"
+    echo "SUCCESSFUL CYCLES: $OK_STREAK/$SUCCESSFUL_CYCLES"
+
+    # --------------------------------------------------------
+    # 4. FUNCTIONAL RECOVERY
+    # --------------------------------------------------------
+
+    if [ "$OK_STREAK" -ge "$SUCCESSFUL_CYCLES" ]; then
+        echo
+        echo "===== ALL SERVICES AVAILABLE ====="
+        echo "SUCCESSFUL CYCLES: $OK_STREAK"
+        echo "TIME: $(date -u)"
+        echo "===== MONITORING COMPLETED ====="
+        exit 0
+    fi
+
+    sleep "$CHECK_INTERVAL"
 done
