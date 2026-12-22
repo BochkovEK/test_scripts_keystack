@@ -2,6 +2,13 @@
 set +x
 set -euo pipefail
 
+#scp -i ~/id_rsa ~/test_scripts_keystack/copy_docker_image.sh ebochkov-installer-v2-lcm-01.vm.lab.itkey.com:/home/kolla/
+
+#bash copy-docker-image.sh \
+#  --lcm-config /home/kolla/installer/lcm-k0s/lcm-config.yaml \
+#  --source repo.itkey.com/project_k \
+#  --tags 'adminui-frontend:comp-ks2026.2.3-rc1.1-66b2fc0f-sberlinux'
+
 usage() {
   cat <<'HELP'
 Использование:
@@ -108,14 +115,19 @@ if [[ -n "$lcm_host" && "$target_host" == "$lcm_host" ]]; then
   if [[ "$TARGET_USER" == admin && -z "${TARGET_PASSWORD:-}" ]]; then
     if ! command -v kubectl >/dev/null || ! command -v base64 >/dev/null; then
       lcm_secret_error='Для чтения пароля Nexus нужны kubectl и base64.'
-    elif TARGET_PASSWORD=$(kubectl -n lcm-nexus get secret nexus-admin-password \
-      -o 'jsonpath={.data.password}' 2>/dev/null | base64 -d 2>/dev/null) &&
-      [[ -n "$TARGET_PASSWORD" ]]; then
-      target_password_info='<скрыто> [Kubernetes Secret lcm-nexus/nexus-admin-password]'
+    elif ! encoded_password=$(kubectl get secret nexus-admin-password -n lcm-nexus \
+      -o 'jsonpath={.data.password}'); then
+      lcm_secret_error='kubectl не смог прочитать Secret lcm-nexus/nexus-admin-password. Причина указана выше.'
+    elif [[ -z "$encoded_password" ]]; then
+      lcm_secret_error='В Secret lcm-nexus/nexus-admin-password поле password отсутствует или пустое.'
+    elif ! TARGET_PASSWORD=$(printf '%s' "$encoded_password" | base64 --decode) ||
+      [[ -z "$TARGET_PASSWORD" ]]; then
+      lcm_secret_error='Не удалось декодировать поле password в Secret lcm-nexus/nexus-admin-password.'
     else
-      TARGET_PASSWORD=''
-      lcm_secret_error='Не удалось получить поле password из lcm-nexus/nexus-admin-password в текущем Kubernetes-контексте.'
+      TARGET_PASSWORD=${TARGET_PASSWORD//$'\r'/}
+      target_password_info='<скрыто> [Kubernetes Secret lcm-nexus/nexus-admin-password]'
     fi
+    unset encoded_password
   fi
 fi
 
