@@ -35,6 +35,8 @@ usage() {
 если TARGET не задан, с сохранением пути проекта из SOURCE. Для этого хоста
 пользователь по умолчанию admin. При отсутствии TARGET_PASSWORD для admin
 скрипт пытается прочитать lcm-nexus/nexus-admin-password из текущего Kubernetes.
+Если TARGET_CA не задан, для этого хоста читается публичный CA из cert-manager.
+Если CA для Nexus из LCM получить не удалось, используется curl -k с предупреждением.
 Недостающие логин и пароль источника запрашиваются через терминал.
 С LCM_CONFIG учётные данные назначения определяются автоматически.
 Без LCM_CONFIG недостающие данные назначения запрашиваются через терминал.
@@ -180,6 +182,27 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+target_insecure=false
+
+if [[ -z "${TARGET_CA:-}" && -n "$lcm_host" && "$target_host" == "$lcm_host" ]]; then
+  ca_secret=root-secret
+  ca_field='tls\.crt'
+  if [[ "$(yq '.vault_pki_enabled' "$LCM_CONFIG")" == true ]]; then
+    ca_secret=vault-ca
+    ca_field='ca\.pem'
+  fi
+  ca_file="$work/nexus-ca.pem"
+  if command -v kubectl >/dev/null && command -v base64 >/dev/null &&
+     kubectl -n cert-manager get secret "$ca_secret" \
+       -o "jsonpath={.data.$ca_field}" | base64 --decode > "$ca_file" &&
+     [[ -s "$ca_file" ]]; then
+    TARGET_CA="$ca_file"
+    printf 'TLS назначения: CA из cert-manager/%s\n\n' "$ca_secret"
+  else
+    target_insecure=true
+    printf 'Предупреждение: CA для %s недоступен. Запросы к Nexus выполняются с curl -k.\n\n' "$target_host" >&2
+  fi
+fi
 accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 
 registry_curl() {
@@ -195,8 +218,16 @@ registry_curl() {
     curl -q --config - --silent --show-error --connect-timeout 20 \
       --proto '=https' --proto-redir '=https' "${tls[@]}" "$@"
 }
-source_curl() { registry_curl "$SOURCE_USER:$SOURCE_PASSWORD" "${SOURCE_CA:-}" "$@"; }
-target_curl() { registry_curl "$TARGET_USER:$TARGET_PASSWORD" "${TARGET_CA:-}" "$@"; }
+source_curl() {
+  registry_curl "$SOURCE_USER:$SOURCE_PASSWORD" "${SOURCE_CA:-}" "$@" ||
+    die "Ошибка запроса к источнику $source_host. Для собственного CA укажите SOURCE_CA."
+}
+target_curl() {
+  local -a options=()
+  [[ "$target_insecure" != true ]] || options=(-k)
+  registry_curl "$TARGET_USER:$TARGET_PASSWORD" "${TARGET_CA:-}" "${options[@]}" "$@" ||
+    die "Ошибка запроса к назначению $target_host. Для другого CA укажите TARGET_CA."
+}
 
 header() {
   awk -v key="$1:" 'tolower($1) == tolower(key) {
