@@ -4,6 +4,8 @@ set -euo pipefail
 
 #scp -i ~/id_rsa ~/test_scripts_keystack/copy_docker_image.sh ebochkov-installer-v2-lcm-01.vm.lab.itkey.com:/home/kolla/
 
+#sudo chown kolla copy_docker_image.sh
+
 #bash copy-docker-image.sh \
 #  --lcm-config /home/kolla/installer/lcm-k0s/lcm-config.yaml \
 #  --source repo.itkey.com/project_k \
@@ -33,8 +35,9 @@ usage() {
 если TARGET не задан, с сохранением пути проекта из SOURCE. Для этого хоста
 пользователь по умолчанию admin. При отсутствии TARGET_PASSWORD для admin
 скрипт пытается прочитать lcm-nexus/nexus-admin-password из текущего Kubernetes.
-С LCM_CONFIG запросов нет. Для источника задай SOURCE_USER и SOURCE_PASSWORD.
-Без LCM_CONFIG недостающие логины и пароли запрашиваются через терминал.
+Недостающие логин и пароль источника запрашиваются через терминал.
+С LCM_CONFIG учётные данные назначения определяются автоматически.
+Без LCM_CONFIG недостающие данные назначения запрашиваются через терминал.
 Ввод пароля скрыт.
 
 Существующий тег с тем же digest пропускается. При другом digest выполнение
@@ -162,13 +165,15 @@ ask() {
 if [[ -n "${LCM_CONFIG:-}" ]]; then
   [[ -z "$lcm_secret_error" ]] || die "Ошибка: $lcm_secret_error"
   missing=()
-  for name in SOURCE_USER SOURCE_PASSWORD TARGET_USER TARGET_PASSWORD; do
+  for name in TARGET_USER TARGET_PASSWORD; do
     [[ -n "${!name:-}" ]] || missing+=("$name")
   done
   (( ${#missing[@]} == 0 )) || die "Ошибка: задайте переменные ${missing[*]}."
-else
-  ask SOURCE_USER "Логин для чтения из $source_host"
-  ask SOURCE_PASSWORD "Пароль для чтения из $source_host"
+fi
+
+ask SOURCE_USER "Логин для чтения из $source_host"
+ask SOURCE_PASSWORD "Пароль для чтения из $source_host"
+if [[ -z "${LCM_CONFIG:-}" ]]; then
   ask TARGET_USER "Логин для записи в $target_host"
   ask TARGET_PASSWORD "Пароль для записи в $target_host"
 fi
