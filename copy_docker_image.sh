@@ -2,6 +2,13 @@
 set +x
 set -euo pipefail
 
+#scp -i ~/id_rsa ~/test_scripts_keystack/copy_file_to_nodes.sh ebochkov-installer-v2-lcm-01.vm.lab.itkey.com:/home/kolla/
+
+#bash copy-docker-image.sh \
+#  --lcm-config /home/kolla/installer/lcm-k0s/lcm-config.yaml \
+#  --source repo.itkey.com/project_k \
+#  --tags 'adminui-frontend:comp-ks2026.2.3-rc1.1-66b2fc0f-sberlinux'
+
 usage() {
   cat <<'HELP'
 Использование:
