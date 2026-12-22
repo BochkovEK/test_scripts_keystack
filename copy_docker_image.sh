@@ -2,13 +2,6 @@
 set +x
 set -euo pipefail
 
-#scp -i ~/id_rsa ~/test_scripts_keystack/copy_file_to_nodes.sh ebochkov-installer-v2-lcm-01.vm.lab.itkey.com:/home/kolla/
-
-#bash copy-docker-image.sh \
-#  --lcm-config /home/kolla/installer/lcm-k0s/lcm-config.yaml \
-#  --source repo.itkey.com/project_k \
-#  --tags 'adminui-frontend:comp-ks2026.2.3-rc1.1-66b2fc0f-sberlinux'
-
 usage() {
   cat <<'HELP'
 Использование:
@@ -33,7 +26,9 @@ usage() {
 если TARGET не задан, с сохранением пути проекта из SOURCE. Для этого хоста
 пользователь по умолчанию admin. При отсутствии TARGET_PASSWORD для admin
 скрипт пытается прочитать lcm-nexus/nexus-admin-password из текущего Kubernetes.
-Остальные недостающие данные запрашиваются через терминал. Ввод пароля скрыт.
+С LCM_CONFIG запросов нет. Для источника задай SOURCE_USER и SOURCE_PASSWORD.
+Без LCM_CONFIG недостающие логины и пароли запрашиваются через терминал.
+Ввод пароля скрыт.
 
 Существующий тег с тем же digest пропускается. При другом digest выполнение
 останавливается. Нужны bash, curl, jq, awk, sha256sum и mktemp. Для LCM_CONFIG
@@ -43,14 +38,16 @@ HELP
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
+source_origin=SOURCE
+target_origin=TARGET
 while (( $# )); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --source|-s|--s|--target|-t|--t|--tags|--lcm-config)
       (( $# >= 2 )) && [[ -n "$2" && "$2" != --* ]] || die "Нужно значение для $1"
       case "$1" in
-        --source|-s|--s) SOURCE=$2 ;;
-        --target|-t|--t) TARGET=$2 ;;
+        --source|-s|--s) SOURCE=$2; source_origin=--source ;;
+        --target|-t|--t) TARGET=$2; target_origin=--target ;;
         --tags) TAGS=$2 ;;
         --lcm-config) LCM_CONFIG=$2 ;;
       esac
@@ -83,6 +80,7 @@ if [[ -n "${LCM_CONFIG:-}" ]]; then
     die 'В LCM_CONFIG не задан корректный docker_fqdn.'
   if [[ -z "$target_prefix" ]]; then
     target_prefix="$lcm_host${source_prefix#"${source_prefix%%/*}"}"
+    target_origin="docker_fqdn из LCM-конфига, путь проекта из источника"
   fi
 fi
 [[ "$target_prefix" =~ $prefix_pattern ]] || die 'Задай TARGET, --target или LCM_CONFIG.'
@@ -90,14 +88,51 @@ for cmd in curl jq awk sha256sum mktemp; do
   command -v "$cmd" >/dev/null || die "Не найдена команда $cmd."
 done
 
-if [[ -n "$lcm_host" && "${target_prefix%%/*}" == "$lcm_host" ]]; then
-  TARGET_USER=${TARGET_USER:-admin}
-  if [[ "$TARGET_USER" == admin && -z "${TARGET_PASSWORD:-}" ]] &&
-     command -v kubectl >/dev/null && command -v base64 >/dev/null; then
-    TARGET_PASSWORD=$(kubectl -n lcm-nexus get secret nexus-admin-password \
-      -o 'jsonpath={.data.password}' 2>/dev/null | base64 -d) || TARGET_PASSWORD=''
+source_host=${source_prefix%%/*}
+target_host=${target_prefix%%/*}
+source_user_info='не задан'
+source_password_info='не задан'
+target_user_info='не задан'
+target_password_info='не задан'
+lcm_secret_error=''
+[[ -z "${SOURCE_USER:-}" ]] || source_user_info="$SOURCE_USER [SOURCE_USER]"
+[[ -z "${SOURCE_PASSWORD:-}" ]] || source_password_info='<скрыто> [SOURCE_PASSWORD]'
+[[ -z "${TARGET_USER:-}" ]] || target_user_info="$TARGET_USER [TARGET_USER]"
+[[ -z "${TARGET_PASSWORD:-}" ]] || target_password_info='<скрыто> [TARGET_PASSWORD]'
+
+if [[ -n "$lcm_host" && "$target_host" == "$lcm_host" ]]; then
+  if [[ -z "${TARGET_USER:-}" ]]; then
+    TARGET_USER=admin
+    target_user_info='admin [LCM]'
+  fi
+  if [[ "$TARGET_USER" == admin && -z "${TARGET_PASSWORD:-}" ]]; then
+    if ! command -v kubectl >/dev/null || ! command -v base64 >/dev/null; then
+      lcm_secret_error='Для чтения пароля Nexus нужны kubectl и base64.'
+    elif TARGET_PASSWORD=$(kubectl -n lcm-nexus get secret nexus-admin-password \
+      -o 'jsonpath={.data.password}' 2>/dev/null | base64 -d 2>/dev/null) &&
+      [[ -n "$TARGET_PASSWORD" ]]; then
+      target_password_info='<скрыто> [Kubernetes Secret lcm-nexus/nexus-admin-password]'
+    else
+      TARGET_PASSWORD=''
+      lcm_secret_error='Не удалось получить поле password из lcm-nexus/nexus-admin-password в текущем Kubernetes-контексте.'
+    fi
   fi
 fi
+
+printf 'Копирование образов через Registry API\n\n'
+if [[ -n "${LCM_CONFIG:-}" ]]; then
+  printf 'LCM-конфиг   %s\n' "$LCM_CONFIG"
+else
+  printf 'Режим        ручной\n'
+fi
+printf 'Источник     %s [%s]\n' "$source_prefix" "$source_origin"
+printf 'Назначение   %s [%s]\n' "$target_prefix" "$target_origin"
+printf '\nОбразы\n'
+printf '  %s\n' "${images[@]}"
+printf '\nДоступ к источнику %s (чтение)\n  Логин       %s\n  Пароль      %s\n' \
+  "$source_host" "$source_user_info" "$source_password_info"
+printf '\nДоступ к назначению %s (запись)\n  Логин       %s\n  Пароль      %s\n\n' \
+  "$target_host" "$target_user_info" "$target_password_info"
 
 ask() {
   local name=$1 label=$2 value
@@ -112,10 +147,19 @@ ask() {
   printf -v "$name" '%s' "$value"
 }
 
-ask SOURCE_USER 'Логин источника'
-ask SOURCE_PASSWORD 'Пароль или токен источника'
-ask TARGET_USER 'Логин назначения'
-ask TARGET_PASSWORD 'Пароль или токен назначения'
+if [[ -n "${LCM_CONFIG:-}" ]]; then
+  [[ -z "$lcm_secret_error" ]] || die "Ошибка: $lcm_secret_error"
+  missing=()
+  for name in SOURCE_USER SOURCE_PASSWORD TARGET_USER TARGET_PASSWORD; do
+    [[ -n "${!name:-}" ]] || missing+=("$name")
+  done
+  (( ${#missing[@]} == 0 )) || die "Ошибка: задайте переменные ${missing[*]}."
+else
+  ask SOURCE_USER "Логин для чтения из $source_host"
+  ask SOURCE_PASSWORD "Пароль для чтения из $source_host"
+  ask TARGET_USER "Логин для записи в $target_host"
+  ask TARGET_PASSWORD "Пароль для записи в $target_host"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -179,7 +223,6 @@ copy_blob() {
     "${location}${separator}digest=$digest")
   [[ "$status" == 201 ]] || die "Nexus PUT blob: HTTP $status"
   rm -f -- "$work/blob"
-  printf 'Загружен blob %s\n' "$digest"
 }
 
 copy_manifest() {
@@ -198,13 +241,19 @@ copy_manifest() {
   case "$status" in
     200)
       actual=$(header Docker-Content-Digest "$headers.target")
-      [[ "$actual" == "$digest" ]] || die "Целевой $ref уже указывает на другой digest: $actual."
-      printf 'Уже есть: %s (%s)\n' "$ref" "$digest"
+      [[ "$actual" == "$digest" ]] || die "Конфликт тега $ref. Digest источника: $digest. Digest назначения: ${actual:-не получен}."
+      if [[ "$ref" == "$tag" ]]; then
+        printf '  Уже существует. Digest совпадает с источником: %s\n' "$digest"
+        skipped=$((skipped + 1))
+      fi
       return ;;
     404) ;;
     *) die "Nexus HEAD manifest $ref: HTTP $status" ;;
   esac
 
+  if [[ "$ref" == "$tag" ]]; then
+    printf '  Перенос недостающих слоёв\n'
+  fi
   media_type=$(header Content-Type "$headers")
   media_type=${media_type%%;*}
   case "$media_type" in
@@ -222,6 +271,9 @@ copy_manifest() {
     *) die "Неподдерживаемый тип манифеста: $media_type" ;;
   esac
 
+  if [[ "$ref" == "$tag" ]]; then
+    printf '  Публикация манифеста\n'
+  fi
   status=$(target_curl -X PUT -H "Content-Type: $media_type" \
     --data-binary "@$manifest" -o /dev/null -w '%{http_code}' "$dst/manifests/$ref")
   [[ "$status" == 201 ]] || die "Nexus PUT manifest $ref: HTTP $status"
@@ -229,7 +281,10 @@ copy_manifest() {
     -o /dev/null "$dst/manifests/$ref"
   actual=$(header Docker-Content-Digest "$headers.target")
   [[ "$actual" == "$digest" ]] || die "Digest опубликованного $ref не совпал: $actual."
-  printf 'Опубликован и проверен: %s:%s (%s)\n' "$dst" "$ref" "$digest"
+  if [[ "$ref" == "$tag" ]]; then
+    printf '  Опубликован. Digest совпадает с источником: %s\n' "$digest"
+    published=$((published + 1))
+  fi
 }
 
 repository_path() {
@@ -237,11 +292,16 @@ repository_path() {
   printf 'https://%s/v2%s/%s\n' "$host" "${prefix#"$host"}" "$name"
 }
 
-target_host=${target_prefix%%/*}
+published=0
+skipped=0
+index=0
 for image in "${images[@]}"; do
+  index=$((index + 1))
   name=${image%:*}
+  tag=${image##*:}
   src=$(repository_path "$source_prefix" "$name")
   dst=$(repository_path "$target_prefix" "$name")
-  printf 'Копирование %s/%s → %s/%s\n' "$source_prefix" "$image" "$target_prefix" "$image"
-  copy_manifest "${image##*:}"
+  printf '[%s/%s] %s\n' "$index" "${#images[@]}" "$image"
+  copy_manifest "$tag"
 done
+printf '\nГотово. Опубликовано: %s. Уже существовало: %s.\n' "$published" "$skipped"
