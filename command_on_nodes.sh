@@ -278,6 +278,9 @@ main() {
 
     if ! NODES=$(bash "$utils_dir/$get_nodes_list_script" "${get_nodes_params[@]}" 2>&1); then
         echo -e "${red}ERROR: Failed to execute get_nodes_list.sh${normal}" >&2
+        if [[ "$TS_DEBUG" = true && -n "$NODES" ]]; then
+            printf '%s\n' "$NODES" >&2
+        fi
         exit 1
     fi
 
