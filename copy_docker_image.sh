@@ -6,7 +6,7 @@ set -euo pipefail
 
 #sudo chown kolla copy_docker_image.sh
 
-#bash copy-docker-image.sh \
+#bash copy_docker_image.sh \
 #  --lcm-config /home/kolla/installer/lcm-k0s/lcm-config.yaml \
 #  --source repo.itkey.com/project_k \
 #  --tags 'adminui-frontend:comp-ks2026.2.3-rc1.1-66b2fc0f-sberlinux'
@@ -36,7 +36,7 @@ usage() {
 пользователь по умолчанию admin. При отсутствии TARGET_PASSWORD для admin
 скрипт пытается прочитать lcm-nexus/nexus-admin-password из текущего Kubernetes.
 Если TARGET_CA не задан, для этого хоста читается публичный CA из cert-manager.
-Если CA для Nexus из LCM получить не удалось, используется curl -k с предупреждением.
+Если TARGET_CA остаётся пустым, запросы к назначению выполняются с curl -k и предупреждением.
 Недостающие логин и пароль источника запрашиваются через терминал.
 С LCM_CONFIG учётные данные назначения определяются автоматически.
 Без LCM_CONFIG недостающие данные назначения запрашиваются через терминал.
@@ -198,10 +198,12 @@ if [[ -z "${TARGET_CA:-}" && -n "$lcm_host" && "$target_host" == "$lcm_host" ]];
      [[ -s "$ca_file" ]]; then
     TARGET_CA="$ca_file"
     printf 'TLS назначения: CA из cert-manager/%s\n\n' "$ca_secret"
-  else
-    target_insecure=true
-    printf 'Предупреждение: CA для %s недоступен. Запросы к Nexus выполняются с curl -k.\n\n' "$target_host" >&2
   fi
+fi
+
+if [[ -z "${TARGET_CA:-}" ]]; then
+  target_insecure=true
+  printf 'Предупреждение: CA для %s недоступен. Запросы к Nexus выполняются с curl -k.\n\n' "$target_host" >&2
 fi
 accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 
